@@ -330,10 +330,12 @@
     - 回答の生成（Bedrock）：Bedrock 自体は Terraform で作らない。Lambda に Bedrock を呼ぶ権限を与えるのが `aws_iam_role.chat_lambda` と `aws_iam_role_policy.chat_lambda_bedrock`
     - ログ（CloudWatch Logs）：`aws_cloudwatch_log_group.chat_lambda`。Lambda がログを書く権限が `aws_iam_role_policy_attachment.chat_lambda_basic`
   - 月額試算：
-    - 前提：利用者 100 人 × 1 日 10 回 × 20 日 = 20,000 回／月、1 回あたり入力 【 】トークン・出力 【 】トークン（ログの実測値）
-    - 単価（【モデル名】、Bedrock 料金ページ 【確認日】時点）：入力 【 】ドル／1,000 トークン、出力 【 】ドル／1,000 トークン
-    - 推論の月額 = 20,000 ×（【入力】×【入力単価】＋【出力】×【出力単価】）= 【 】ドル
-    - 会話を続けると、それまでの会話も入力に含まれるため、実際の入力トークンはこれより増える
+    - 前提：利用者 100 人 × 1 日 10 回 × 20 日 = 20,000 回／月、1 回あたり入力 168 トークン・出力 131 トークン（Nova Lite に戻したあとのログの実測値）
+    - 単価（Amazon Nova Lite、地理的クロスリージョン推論・Standard Tier、Bedrock 料金ページ 2026-12-06 時点）：入力 0.06 ドル／100 万トークン、出力 0.24 ドル／100 万トークン
+    - 推論の月額 = 20,000 ×（168 × 0.06 ＋ 131 × 0.24）÷ 1,000,000 = 20,000 × 0.00004152 ≒ 0.83 ドル
+    - 168 トークンには、同じ会話の過去のやり取りも含まれる。会話が長くなるほど入力トークンは増えるので、実際の月額はこれより高くなりうる
+    - Lambda・API Gateway・CloudFront・S3・CloudWatch Logs の料金は含めていない（無料利用枠の条件は別に確かめる必要がある）
+        - 会話を続けると、それまでの会話も入力に含まれるため、実際の入力トークンはこれより増える
     - Lambda・API Gateway・CloudFront・S3・CloudWatch Logs の料金は含めていない（無料利用枠の条件は別途確認が必要）
 - AI ツールを使った箇所と、自分で確かめた範囲：エラー（ThrottlingException、ブランチの不一致など）の意味と、手順の進め方を Claude に質問した。コマンドの実行、plan・ログの確認、数値の記入は自分で行い、画面とログで確かめた
 - 気づき・疑問：自分の AWS アカウントでは Bedrock の 1 日のトークン枠が足りず ThrottlingException になったが、アプリは運営の共有ロールに切り替えて動く作りだったのでできた。
@@ -342,22 +344,25 @@
 
 <!-- 実装まで進んだら書きます。 -->
 
-- 変更したところと理由：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` から `us.amazon.nova-micro-v1:0` に変えた。より小さく安いモデルに替えると、回答の質・速さ・トークン数がどう変わるかを確かめるため。コードは変えず、設定値 1 か所だけを変更した
+- 変更したところと理由：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` から `us.amazon.nova-micro-v1:0` に変えた。より小さく安いモデルに替えると、回答・速さ・トークン数がどう変わるかを確かめるため。コードは変えず、設定値 1 か所だけを変更した
 - plan の差分（最後の行と、変わるリソース）：
   - 最後の行：`Plan: 0 to add, 1 to change, 0 to destroy.`
   - 変わるリソース：`aws_lambda_function.chat` だけが更新（update in-place）。環境変数 `MODEL_ID` が `"us.amazon.nova-lite-v1:0" -> "us.amazon.nova-micro-v1:0"` に変わる
-- 変更の前後の結果（同じ質問での違い）：
+- 変更の前後の結果（同じ質問「テスト」での違い）：
 
-  | | 変更前（Nova Lite） | 変更後（Nova Micro） |
+  | | Nova Micro（変更後） | Nova Lite（戻した後） |
   |---|---|---|
-  | 入力トークン | 【 】 | 63 |
-  | 出力トークン | 【 】 | 99 |
-  | 実行時間（Duration） | 【 】ms | 4,976ms |
-  | 回答の内容 | 【一言で】 | 「テスト」への返事として、何を手伝えるかを丁寧に聞き返す内容 |
+  | 時刻（UTC） | 2026-12-05 15:23 | 2026-12-05 15:29 |
+  | 入力トークン | 63 | 168 |
+  | 出力トークン | 99 | 131 |
+  | 実行時間（Duration） | 4,976 ms | 7,262 ms |
+  | Bedrock の呼び出しから応答まで（ログの時刻差） | 約 3.2 秒 | 約 5.3 秒 |
+  | 回答の内容 | 何を手伝えるかを丁寧に聞き返す | 同様の聞き返しに、具体例を多めに挙げる |
 
-  - 変更後は、ログの `Using model:` が `us.amazon.nova-micro-v1:0` になり、設定の変更が Lambda に反映されたことを確かめた
-  - 変更後の 1 回目は `Init Duration: 349.69 ms` が出ており、設定を変えたことで Lambda が新しく起動し直したと考えられる
-- 戻し方と、戻した結果：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` に書き直し、plan（`Plan: 0 to add, 1 to change, 0 to destroy.`）を確かめてから apply した。同じ質問を送り、ログの `Using model:` が `us.amazon.nova-lite-v1:0` に戻ったことを確かめた
+  - どちらも、ログの `Using model:` で設定したモデルが使われたことを確かめた
+  - どちらの 1 回目にも `Init Duration` が出ており、設定を変えるたびに Lambda が新しく起動し直していた
+  - 入力トークンの差は、同じ会話を続けたため過去のやり取りが入力に積み上がったためと考える。正確に比べるには、新しい会話で同じ質問を送る必要がある
+- 戻し方と、戻した結果：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` に書き直し、`terraform plan -out=revert.tfplan` で `Plan: 0 to add, 1 to change, 0 to destroy.`（`MODEL_ID` が micro から lite に戻る）を確かめてから apply した。同じ質問を送り、ログの `Using model:` が `us.amazon.nova-lite-v1:0` に戻ったことを確かめた
 
 ## 片付け
 
